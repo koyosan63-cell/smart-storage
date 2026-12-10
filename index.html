@@ -1,0 +1,190 @@
+<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مراقبة التخزين الذكية</title>
+<style>
+:root{--bg:#f4f6f8;--card:#fff;--tx:#111827;--mut:#6b7280;--ok:#16a34a;--bad:#dc2626;--line:#e5e7eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0f172a;--card:#1e293b;--tx:#f1f5f9;--mut:#94a3b8;--line:#334155}}
+*{box-sizing:border-box}
+body{margin:0;font-family:Tahoma,Arial,sans-serif;background:var(--bg);color:var(--tx);padding:16px}
+.wrap{max-width:720px;margin:0 auto}
+h1{font-size:20px;margin:4px 0 14px}
+.banner{padding:14px;border-radius:12px;color:#fff;font-weight:bold;text-align:center;font-size:17px;margin-bottom:14px;background:#6b7280}
+.banner.ok{background:var(--ok)}.banner.bad{background:var(--bad);animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.75}}
+.card{background:var(--card);border-radius:12px;padding:14px;margin-bottom:14px;border:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.big{font-size:40px;font-weight:bold;text-align:center}
+.lbl{color:var(--mut);text-align:center;font-size:13px}
+.row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)}
+.row:last-child{border:0}
+canvas{width:100%;height:220px;display:block}
+label{display:block;font-size:13px;color:var(--mut);margin-bottom:4px}
+input{width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--tx);font-size:16px}
+button{padding:10px 16px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:15px;cursor:pointer;margin:4px 2px}
+button.alt{background:#64748b}
+button.mute{background:var(--bad);display:none}
+ul{list-style:none;margin:0;padding:0}
+li{padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+li:last-child{border:0}
+.small{font-size:12px;color:var(--mut);text-align:center;margin-top:6px}
+</style></head><body><div class="wrap">
+<h1>🌡️ نظام مراقبة التخزين الذكي</h1>
+<div id="banner" class="banner">جارٍ الاتصال...</div>
+<button id="mute" class="mute" onclick="toggleMute()">كتم الإنذار</button>
+
+<div class="card"><div class="grid">
+  <div><div class="big"><span id="t">--</span>°</div><div class="lbl">الحرارة (°م)</div></div>
+  <div><div class="big"><span id="h">--</span>%</div><div class="lbl">الرطوبة</div></div>
+</div></div>
+
+<div class="card">
+  <div class="row"><span>التبريد (القناة 1)</span><b id="r1">--</b></div>
+  <div class="row"><span>جهاز الإنذار (القناة 2)</span><b id="r2">--</b></div>
+  <div class="row"><span>المجال الآمن</span><b id="range">--</b></div>
+  <div class="row"><span>مدة التشغيل</span><b id="up">--</b></div>
+</div>
+
+<div class="card"><b>الرسم البياني</b>
+  <canvas id="chart"></canvas>
+  <div class="small"><span style="color:#dc2626">■ الحرارة (يسار)</span> &nbsp; <span style="color:#2563eb">■ الرطوبة (يمين)</span> &nbsp; <span id="span"></span></div>
+</div>
+
+<div class="card"><b>الحدود الآمنة</b>
+  <div style="margin:8px 0">
+    <button class="alt" onclick="preset(2,25,30,60)">أدوية</button>
+    <button class="alt" onclick="preset(2,8,30,70)">أدوية مبرّدة</button>
+    <button class="alt" onclick="preset(1,5,40,85)">ثلاجة طعام</button>
+    <button class="alt" onclick="preset(10,25,30,60)">مخزن جاف</button>
+  </div>
+  <div class="grid">
+    <div><label>أدنى حرارة</label><input id="tmin" type="number" step="0.5"></div>
+    <div><label>أعلى حرارة</label><input id="tmax" type="number" step="0.5"></div>
+    <div><label>أدنى رطوبة</label><input id="hmin" type="number" step="1"></div>
+    <div><label>أعلى رطوبة</label><input id="hmax" type="number" step="1"></div>
+  </div>
+  <button onclick="save()">حفظ</button> <span id="msg"></span>
+</div>
+
+<div class="card"><b>سجل الأحداث</b><ul id="ev"><li>لا توجد أحداث</li></ul></div>
+<div class="small">DHT11: دقة الحرارة ±2° والرطوبة ±5%</div>
+</div>
+<script>
+// ===== الإعدادات: عدّل هذه فقط =====
+const CHANNEL_ID='3615787';     // رقم قناة ThingSpeak
+const READ_KEY='';              // اتركه فارغاً إذا كانت القناة Public، أو ضع Read API Key
+const RESULTS=500;              // عدد القراءات المحمّلة (للرسم وسجل الأحداث)
+const OFFLINE_AFTER_SEC=90;     // بعد هذه المدة بلا بيانات يُعدّ الجهاز غير متصل
+// ==================================
+
+const ST=['الحالة طبيعية','الحرارة مرتفعة','الحرارة منخفضة','الرطوبة مرتفعة','الرطوبة منخفضة','عطل في الحساس'];
+const $=id=>document.getElementById(id);
+
+function age(s){if(s<60)return s+' ث';if(s<3600)return Math.floor(s/60)+' د';return Math.floor(s/3600)+' س '+Math.floor(s%3600/60)+' د';}
+
+// حقل status يصل من الجهاز بالشكل: أدنى حرارة,أعلى حرارة,أدنى رطوبة,أعلى رطوبة,تبريد,إنذار,رمز الحالة,مدة التشغيل
+function parseStatus(s){
+  const p=(s||'').split(',');
+  if(p.length<8)return null;
+  return {tmin:+p[0],tmax:+p[1],hmin:+p[2],hmax:+p[3],r1:p[4]==='1',r2:p[5]==='1',st:+p[6],up:+p[7]};
+}
+
+// الصفحة العامة للعرض فقط: التعديل والكتم يبقيان من الصفحة المحلية
+function lockControls(){
+  ['tmin','tmax','hmin','hmax'].forEach(id=>$(id).disabled=true);
+  document.querySelectorAll('.card button').forEach(b=>b.style.display='none');
+  $('msg').textContent='لتعديل الحدود افتح الصفحة المحلية للجهاز';
+}
+
+async function loadData(){
+  try{
+    const url='https://api.thingspeak.com/channels/'+CHANNEL_ID+'/feeds.json?results='+RESULTS+'&status=true'+(READ_KEY?'&api_key='+READ_KEY:'');
+    const f=await (await fetch(url)).json();
+    if(!f||!f.feeds)throw new Error('private');
+    const rows=f.feeds.filter(r=>r.field1!==null&&r.field2!==null&&!isNaN(parseFloat(r.field1)));
+    if(!rows.length){$('banner').className='banner';$('banner').textContent='لا توجد قراءات بعد';return;}
+
+    const now=Date.now();
+    const last=rows[rows.length-1];
+    const t=parseFloat(last.field1),h=parseFloat(last.field2);
+    const alarm=parseInt(last.field3)===1;
+    const secs=Math.max(0,Math.round((now-new Date(last.created_at).getTime())/1000));
+    const s=parseStatus(last.status)||{tmin:2,tmax:25,hmin:30,hmax:60,r1:false,r2:alarm,st:0,up:0};
+
+    const d={sensor:true,t:t,h:h,st:s.st,alarm:alarm,r1:s.r1,r2:s.r2,tmin:s.tmin,tmax:s.tmax,hmin:s.hmin,hmax:s.hmax,up:s.up+secs};
+
+    // سجل الأحداث: يُستنتج من تغيّر حالة الإنذار في السجل
+    const ev=[];let pa=false,ps=0;
+    rows.forEach(r=>{
+      const st=parseStatus(r.status),a=parseInt(r.field3)===1,c=st?st.st:0;
+      const ageSec=Math.round((now-new Date(r.created_at).getTime())/1000);
+      if(a&&(!pa||c!==ps))ev.push({a:ageSec,c:c,v:(c==1||c==2)?parseFloat(r.field1):parseFloat(r.field2)});
+      else if(!a&&pa)ev.push({a:ageSec,c:0,v:0});
+      pa=a;ps=c;
+    });
+    d.ev=ev.reverse().slice(0,10);
+
+    $('t').textContent=d.t.toFixed(1);
+    $('h').textContent=d.h.toFixed(0);
+    const b=$('banner');
+    b.className='banner '+(d.st==0?'ok':'bad');
+    b.textContent=(d.st==0?'✅ ':'⚠️ ')+ST[d.st]+(d.st!=0?(d.alarm?' — الإنذار فعّال':' — قيد التحقق'):'');
+    $('r1').textContent=d.r1?'يعمل':'متوقف';
+    $('r2').textContent=d.r2?'يعمل':'متوقف';
+    $('range').textContent=d.tmin+' – '+d.tmax+' °م | '+d.hmin+' – '+d.hmax+' %';
+    $('up').textContent=age(d.up);
+    $('tmin').value=d.tmin;$('tmax').value=d.tmax;$('hmin').value=d.hmin;$('hmax').value=d.hmax;
+    $('ev').innerHTML=d.ev.length?d.ev.map(e=>{
+      let txt=e.c==0?'عادت القراءات إلى المجال الآمن':ST[e.c]+' ('+e.v.toFixed(1)+((e.c==1||e.c==2)?' °م':' %')+')';
+      return '<li>'+(e.c==0?'✅ ':'⚠️ ')+txt+' <span style="color:var(--mut)">— منذ '+age(e.a)+'</span></li>';
+    }).join(''):'<li>لا توجد أحداث</li>';
+
+    // الرسم البياني: آخر 180 قراءة
+    const rec=rows.slice(-180);
+    drawChart(rec.map(r=>parseFloat(r.field1)),rec.map(r=>parseFloat(r.field2)));
+    const mins=Math.round((new Date(rec[rec.length-1].created_at)-new Date(rec[0].created_at))/60000);
+    $('span').textContent='— آخر '+mins+' دقيقة';
+
+    // الجهاز متوقف عن الإرسال
+    if(secs>OFFLINE_AFTER_SEC){
+      b.className='banner bad';
+      b.textContent='انقطع الاتصال بالجهاز — آخر قراءة منذ '+age(secs);
+    }
+  }catch(e){
+    $('banner').className='banner bad';
+    $('banner').textContent='تعذر قراءة البيانات من ThingSpeak (تأكد أن القناة Public أو ضع Read API Key)';
+  }
+}
+
+function drawChart(T,H){
+  const c=$('chart'),dpr=window.devicePixelRatio||1;
+  const w=c.clientWidth,h=c.clientHeight;
+  c.width=w*dpr;c.height=h*dpr;
+  const x=c.getContext('2d');x.scale(dpr,dpr);
+  x.clearRect(0,0,w,h);
+  const col=getComputedStyle(document.body).color;
+  const pad=30,top=10,pw=w-pad*2,ph=h-top-20;
+  x.font='11px sans-serif';x.direction='ltr';x.textAlign='left';
+  for(let i=0;i<=4;i++){
+    const y=top+ph*i/4;
+    x.strokeStyle='rgba(128,128,128,.25)';x.lineWidth=1;
+    x.beginPath();x.moveTo(pad,y);x.lineTo(w-pad,y);x.stroke();
+    x.fillStyle='#dc2626';x.fillText(String(50-i*12.5),2,y+4);
+    x.fillStyle='#2563eb';x.fillText(String(100-i*25),w-pad+4,y+4);
+  }
+  if(T.length<2){x.fillStyle=col;x.fillText('جارٍ جمع البيانات...',w/2-40,h/2);return;}
+  function line(a,max,color){
+    x.strokeStyle=color;x.lineWidth=2;x.beginPath();
+    a.forEach((v,i)=>{
+      const px=pad+pw*i/(a.length-1),py=top+ph*(1-Math.min(Math.max(v,0),max)/max);
+      if(i)x.lineTo(px,py);else x.moveTo(px,py);
+    });
+    x.stroke();
+  }
+  line(T,50,'#dc2626');line(H,100,'#2563eb');
+}
+
+lockControls();
+loadData();
+setInterval(loadData,20000);
+window.addEventListener('resize',loadData);
+</script></body></html>
