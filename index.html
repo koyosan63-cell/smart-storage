@@ -95,11 +95,30 @@ function lockControls(){
   $('msg').textContent='لتعديل الحدود افتح الصفحة المحلية للجهاز';
 }
 
+// جلب البيانات مع مهلة ومحاولة احتياطية أخف إذا فشلت الأولى
+async function getFeeds(){
+  const base='https://api.thingspeak.com/channels/'+CHANNEL_ID+'/feeds.json?results=';
+  const key=READ_KEY?'&api_key='+READ_KEY:'';
+  const tries=[base+RESULTS+'&status=true'+key, base+'100'+key];
+  let lastErr;
+  for(const u of tries){
+    try{
+      const ctl=new AbortController();
+      const tm=setTimeout(()=>ctl.abort(),10000);
+      const r=await fetch(u,{signal:ctl.signal,cache:'no-store'});
+      clearTimeout(tm);
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      const j=await r.json();
+      if(!j||!j.feeds)throw new Error('القناة غير متاحة للقراءة');
+      return j;
+    }catch(e){lastErr=e;}
+  }
+  throw lastErr;
+}
+
 async function loadData(){
   try{
-    const url='https://api.thingspeak.com/channels/'+CHANNEL_ID+'/feeds.json?results='+RESULTS+'&status=true'+(READ_KEY?'&api_key='+READ_KEY:'');
-    const f=await (await fetch(url)).json();
-    if(!f||!f.feeds)throw new Error('private');
+    const f=await getFeeds();
     const rows=f.feeds.filter(r=>r.field1!==null&&r.field2!==null&&!isNaN(parseFloat(r.field1)));
     if(!rows.length){$('banner').className='banner';$('banner').textContent='لا توجد قراءات بعد';return;}
 
@@ -151,7 +170,7 @@ async function loadData(){
     }
   }catch(e){
     $('banner').className='banner bad';
-    $('banner').textContent='تعذر قراءة البيانات من ThingSpeak (تأكد أن القناة Public أو ضع Read API Key)';
+    $('banner').textContent='تعذر قراءة البيانات من ThingSpeak: '+(e.name==='AbortError'?'انتهت المهلة':e.message);
   }
 }
 
