@@ -76,6 +76,9 @@ const RESULTS=500;              // عدد القراءات المحمّلة (ل�
 const OFFLINE_AFTER_SEC=90;     // بعد هذه المدة بلا بيانات يُعدّ الجهاز غير متصل
 // ==================================
 
+// تتبّع وصول سجلات جديدة (لا يعتمد على ساعة جهازك، فقد تكون متقدمة أو متأخرة)
+let lastId=null,lastChange=Date.now(),firstLoad=true;
+
 const ST=['الحالة طبيعية','الحرارة مرتفعة','الحرارة منخفضة','الرطوبة مرتفعة','الرطوبة منخفضة','عطل في الحساس'];
 const $=id=>document.getElementById(id);
 
@@ -122,20 +125,26 @@ async function loadData(){
     const rows=f.feeds.filter(r=>r.field1!==null&&r.field2!==null&&!isNaN(parseFloat(r.field1)));
     if(!rows.length){$('banner').className='banner';$('banner').textContent='لا توجد قراءات بعد';return;}
 
-    const now=Date.now();
     const last=rows[rows.length-1];
     const t=parseFloat(last.field1),h=parseFloat(last.field2);
     const alarm=parseInt(last.field3)===1;
-    const secs=Math.max(0,Math.round((now-new Date(last.created_at).getTime())/1000));
+    const lastTime=new Date(last.created_at).getTime();
+
+    // هل وصل سجل جديد منذ آخر مرة؟ نقيس الزمن بساعة الصفحة نفسها لا بالمقارنة مع ساعة الحاسوب
+    if(last.entry_id!==lastId){lastId=last.entry_id;lastChange=Date.now();}
+    const sinceChange=Math.round((Date.now()-lastChange)/1000);
+    // عند أول تحميل لا نعرف المدة، فنستعين بالساعة فقط إذا كان الفرق كبيراً جداً (أكثر من 15 دقيقة)
+    const clockAge=Math.max(0,Math.round((Date.now()-lastTime)/1000));
+    const secs=firstLoad?(clockAge>900?clockAge:0):sinceChange;
     const s=parseStatus(last.status)||{tmin:2,tmax:25,hmin:30,hmax:60,r1:false,r2:alarm,st:0,up:0};
 
-    const d={sensor:true,t:t,h:h,st:s.st,alarm:alarm,r1:s.r1,r2:s.r2,tmin:s.tmin,tmax:s.tmax,hmin:s.hmin,hmax:s.hmax,up:s.up+secs};
+    const d={sensor:true,t:t,h:h,st:s.st,alarm:alarm,r1:s.r1,r2:s.r2,tmin:s.tmin,tmax:s.tmax,hmin:s.hmin,hmax:s.hmax,up:s.up+sinceChange};
 
     // سجل الأحداث: يُستنتج من تغيّر حالة الإنذار في السجل
     const ev=[];let pa=false,ps=0;
     rows.forEach(r=>{
       const st=parseStatus(r.status),a=parseInt(r.field3)===1,c=st?st.st:0;
-      const ageSec=Math.round((now-new Date(r.created_at).getTime())/1000);
+      const ageSec=Math.max(0,Math.round((lastTime-new Date(r.created_at).getTime())/1000))+sinceChange;
       if(a&&(!pa||c!==ps))ev.push({a:ageSec,c:c,v:(c==1||c==2)?parseFloat(r.field1):parseFloat(r.field2)});
       else if(!a&&pa)ev.push({a:ageSec,c:0,v:0});
       pa=a;ps=c;
@@ -164,6 +173,7 @@ async function loadData(){
     $('span').textContent='— آخر '+mins+' دقيقة';
 
     // الجهاز متوقف عن الإرسال
+    firstLoad=false;
     if(secs>OFFLINE_AFTER_SEC){
       b.className='banner bad';
       b.textContent='انقطع الاتصال بالجهاز — آخر قراءة منذ '+age(secs);
