@@ -66,18 +66,23 @@ li:last-child{border:0}
 </div>
 
 <div class="card"><b>سجل الأحداث</b><ul id="ev"><li>لا توجد أحداث</li></ul></div>
-<div class="small">DHT11: دقة الحرارة ±2° والرطوبة ±5%</div>
+<div class="small" id="foot">DHT11: دقة الحرارة ±2° والرطوبة ±5%</div>
 </div>
 <script>
 // ===== الإعدادات: عدّل هذه فقط =====
 const CHANNEL_ID='3615787';     // رقم قناة ThingSpeak
 const READ_KEY='';              // اتركه فارغاً إذا كانت القناة Public، أو ضع Read API Key
+
+// ===== التحكم عن بعد (قناة ThingSpeak ثانية للأوامر) =====
+const CONTROL_WRITE_KEY='XYVG3LNDI3N1LHLT';   // مفتاح الكتابة لقناة الأوامر فقط
 const RESULTS=500;              // عدد القراءات المحمّلة (للرسم وسجل الأحداث)
-const OFFLINE_AFTER_SEC=90;     // بعد هذه المدة بلا بيانات يُعدّ الجهاز غير متصل
+const OFFLINE_AFTER_SEC=90;
+const VERSION='v4';     // بعد هذه المدة بلا بيانات يُعدّ الجهاز غير متصل
 // ==================================
 
 // تتبّع وصول سجلات جديدة (لا يعتمد على ساعة جهازك، فقد تكون متقدمة أو متأخرة)
 let lastId=null,lastChange=Date.now(),firstLoad=true;
+let inited=false,muted=false,pending=null,lastSend=0;
 
 const ST=['الحالة طبيعية','الحرارة مرتفعة','الحرارة منخفضة','الرطوبة مرتفعة','الرطوبة منخفضة','عطل في الحساس'];
 const $=id=>document.getElementById(id);
@@ -91,18 +96,52 @@ function parseStatus(s){
   return {tmin:+p[0],tmax:+p[1],hmin:+p[2],hmax:+p[3],r1:p[4]==='1',r2:p[5]==='1',st:+p[6],up:+p[7]};
 }
 
-// الصفحة العامة للعرض فقط: التعديل والكتم يبقيان من الصفحة المحلية
-function lockControls(){
-  ['tmin','tmax','hmin','hmax'].forEach(id=>$(id).disabled=true);
-  document.querySelectorAll('.card button').forEach(b=>b.style.display='none');
-  $('msg').textContent='لتعديل الحدود افتح الصفحة المحلية للجهاز';
+// ===== إرسال الأوامر إلى الجهاز عبر قناة التحكم =====
+function getPin(){
+  let p=sessionStorage.getItem('pin');
+  if(!p){p=prompt('أدخل رمز التحكم (PIN):');if(!p)return null;sessionStorage.setItem('pin',p);}
+  return p;
+}
+
+async function sendCommand(params){
+  if(CONTROL_WRITE_KEY.indexOf('ضع_')===0){$('msg').textContent='لم يُضبط مفتاح قناة التحكم داخل الصفحة';return false;}
+  const wait=16-Math.floor((Date.now()-lastSend)/1000);
+  if(wait>0){$('msg').textContent='انتظر '+wait+' ثانية قبل الأمر التالي';return false;}
+  const pin=getPin();if(!pin)return false;
+  const q=new URLSearchParams(params);
+  q.set('api_key',CONTROL_WRITE_KEY);q.set('field6',pin);
+  try{
+    await fetch('https://api.thingspeak.com/update?'+q.toString(),{mode:'no-cors',cache:'no-store'});
+    lastSend=Date.now();return true;
+  }catch(e){$('msg').textContent='فشل إرسال الأمر، تحقق من الإنترنت';return false;}
+}
+
+function preset(a,b,c,d){$('tmin').value=a;$('tmax').value=b;$('hmin').value=c;$('hmax').value=d;}
+
+async function save(){
+  const v={tmin:+$('tmin').value,tmax:+$('tmax').value,hmin:+$('hmin').value,hmax:+$('hmax').value};
+  if(!(v.tmin<v.tmax&&v.hmin<v.hmax&&v.tmin>=-40&&v.tmax<=80&&v.hmin>=0&&v.hmax<=100)){
+    $('msg').textContent='قيم غير صحيحة (الأدنى يجب أن يكون أقل من الأعلى)';return;
+  }
+  if(await sendCommand({field1:v.tmin,field2:v.tmax,field3:v.hmin,field4:v.hmax})){
+    pending={type:'set',v:v,t:Date.now()};
+    $('msg').textContent='أُرسل الأمر، بانتظار تأكيد الجهاز (حتى دقيقة)...';
+  }
+}
+
+async function toggleMute(){
+  if(await sendCommand({field5:muted?0:1})){
+    pending={type:'mute',want:!muted,t:Date.now()};
+    $('msg').textContent='أُرسل الأمر، بانتظار تأكيد الجهاز (حتى دقيقة)...';
+  }
 }
 
 // جلب البيانات مع مهلة ومحاولة احتياطية أخف إذا فشلت الأولى
 async function getFeeds(){
   const base='https://api.thingspeak.com/channels/'+CHANNEL_ID+'/feeds.json?results=';
   const key=READ_KEY?'&api_key='+READ_KEY:'';
-  const tries=[base+RESULTS+'&status=true'+key, base+'100'+key];
+  const bust='&_='+Date.now();
+  const tries=[base+RESULTS+'&status=true'+key+bust, base+'100'+key+bust];
   let lastErr;
   for(const u of tries){
     try{
@@ -138,7 +177,7 @@ async function loadData(){
     const secs=firstLoad?(clockAge>900?clockAge:0):sinceChange;
     const s=parseStatus(last.status)||{tmin:2,tmax:25,hmin:30,hmax:60,r1:false,r2:alarm,st:0,up:0};
 
-    const d={sensor:true,t:t,h:h,st:s.st,alarm:alarm,r1:s.r1,r2:s.r2,tmin:s.tmin,tmax:s.tmax,hmin:s.hmin,hmax:s.hmax,up:s.up+sinceChange};
+    const d={muted:alarm&&!s.r2,sensor:true,t:t,h:h,st:s.st,alarm:alarm,r1:s.r1,r2:s.r2,tmin:s.tmin,tmax:s.tmax,hmin:s.hmin,hmax:s.hmax,up:s.up+sinceChange};
 
     // سجل الأحداث: يُستنتج من تغيّر حالة الإنذار في السجل
     const ev=[];let pa=false,ps=0;
@@ -160,7 +199,20 @@ async function loadData(){
     $('r2').textContent=d.r2?'يعمل':'متوقف';
     $('range').textContent=d.tmin+' – '+d.tmax+' °م | '+d.hmin+' – '+d.hmax+' %';
     $('up').textContent=age(d.up);
-    $('tmin').value=d.tmin;$('tmax').value=d.tmax;$('hmin').value=d.hmin;$('hmax').value=d.hmax;
+    muted=d.muted;
+    $('mute').style.display=d.alarm?'inline-block':'none';
+    $('mute').textContent=muted?'إعادة تفعيل الإنذار':'كتم الإنذار';
+    if(!inited){$('tmin').value=d.tmin;$('tmax').value=d.tmax;$('hmin').value=d.hmin;$('hmax').value=d.hmax;inited=true;}
+    if(pending){
+      const ok=pending.type==='set'
+        ?(d.tmin==pending.v.tmin&&d.tmax==pending.v.tmax&&d.hmin==pending.v.hmin&&d.hmax==pending.v.hmax)
+        :(d.muted===pending.want);
+      if(ok){$('msg').textContent='تم تطبيق الأمر على الجهاز ✓';pending=null;}
+      else if(Date.now()-pending.t>120000){
+        $('msg').textContent='لم يؤكد الجهاز التنفيذ. تأكد من رمز PIN واتصال الجهاز';
+        sessionStorage.removeItem('pin');pending=null;
+      }
+    }
     $('ev').innerHTML=d.ev.length?d.ev.map(e=>{
       let txt=e.c==0?'عادت القراءات إلى المجال الآمن':ST[e.c]+' ('+e.v.toFixed(1)+((e.c==1||e.c==2)?' °م':' %')+')';
       return '<li>'+(e.c==0?'✅ ':'⚠️ ')+txt+' <span style="color:var(--mut)">— منذ '+age(e.a)+'</span></li>';
@@ -173,6 +225,7 @@ async function loadData(){
     $('span').textContent='— آخر '+mins+' دقيقة';
 
     // الجهاز متوقف عن الإرسال
+    $('foot').textContent='DHT11: دقة الحرارة ±2° والرطوبة ±5% — '+VERSION+' · سجل '+last.entry_id+' · فرق الساعة '+clockAge+' ث';
     firstLoad=false;
     if(secs>OFFLINE_AFTER_SEC){
       b.className='banner bad';
@@ -212,7 +265,6 @@ function drawChart(T,H){
   line(T,50,'#dc2626');line(H,100,'#2563eb');
 }
 
-lockControls();
 loadData();
 setInterval(loadData,20000);
 window.addEventListener('resize',loadData);
