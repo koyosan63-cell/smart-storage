@@ -1,29 +1,3 @@
-/*
-  مشروع: نظام مراقبة تخزين الأدوية والأغذية (ESP32)
-  ------------------------------------------------
-  
-
-  الاتصال بأي شبكة:
-    عند أول تشغيل (أو إذا لم توجد شبكة محفوظة) تظهر شبكة اسمها Storage-Monitor
-    كلمتها 12345678. اتصل بها من الهاتف، تفتح صفحة، اختر شبكتك واكتب كلمة المرور.
-    لمسح الشبكة المحفوظة: اضغط زر BOOT خلال 4 ثوانٍ بعد التشغيل.
-
-  ThingSpeak:
-    ضع Write API Key في THINGSPEAK_API_KEY.
-    Field1 = الحرارة ، Field2 = الرطوبة ، Field3 = حالة الإنذار (1/0)
-
-  التوصيل:
-    DHT11  DATA  -> GPIO 4  (VCC -> 3.3V ، GND -> GND)
-    Relay1 IN    -> GPIO 26  (التبريد: مروحة / مبرّد)
-    Relay2 IN    -> GPIO 27  (الإنذار: جرس / لمبة تنبيه)
-
-  طريقة العمل:
-    - يقرأ الحساس كل ثانيتين.
-    - إذا خرجت الحرارة أو الرطوبة عن المجال الآمن لمدة ALARM_DELAY_MS يبدأ الإنذار.
-    - الريليه 1 يعمل تلقائياً عند ارتفاع الحرارة (مع هامش 1 درجة لمنع التذبذب).
-    - الريليه 2 يشغّل جهاز الإنذار طوال فترة الخطر (ويمكن كتمه من الصفحة).
-    - المراقبة والريليه يعملان حتى لو انقطع الواي فاي.
-*/
 
 #define ENABLE_TELEGRAM 0
 
@@ -45,9 +19,15 @@ const char* AP_NAME = "Storage-Monitor";
 const char* AP_PASS = "12345678";
 
 // ====== ThingSpeak ======
-const char* THINGSPEAK_API_KEY = "9O2ASAZYRLOUT205";
+const char* THINGSPEAK_API_KEY = "ضع_Write_API_Key_هنا";
 const unsigned long THINGSPEAK_INTERVAL_MS = 20000;  // الحد الأدنى للحساب المجاني 15 ثانية
 unsigned long lastThingSpeak = 0;
+
+// ====== التحكم عن بعد (قناة ThingSpeak ثانية للأوامر، يجب أن تكون Private) ======
+const char* CONTROL_CHANNEL_ID = "3618208";
+const char* CONTROL_READ_KEY   = "RKH53B1WWAGP4RXH";
+const char* CONTROL_PIN        = "20272027";  
+unsigned long lastCtrlId = 0;
 
 // ====== الأطراف ======
 #define DHTPIN 4
@@ -174,92 +154,51 @@ li:last-child{border:0}
 
 <div class="card"><b>سجل الأحداث</b><ul id="ev"><li>لا توجد أحداث</li></ul></div>
 <div class="small">DHT11: دقة الحرارة ±2° والرطوبة ±5%</div>
-</div>script>
+</div>
+<script>
 const ST=['الحالة طبيعية','الحرارة مرتفعة','الحرارة منخفضة','الرطوبة مرتفعة','الرطوبة منخفضة','عطل في الحساس'];
 const $=id=>document.getElementById(id);
 let inited=false,muted=false;
 
 function age(s){if(s<60)return s+' ث';if(s<3600)return Math.floor(s/60)+' د';return Math.floor(s/3600)+' س '+Math.floor(s%3600/60)+' د';}
+
 async function loadData(){
   try{
-    const response = await fetch(
-      'https://api.thingspeak.com/channels/3615787/feeds/last.json',
-      { cache: 'no-store' }
-    );
-
-    if(!response.ok) throw new Error('Cloud connection failed');
-
-    const d = await response.json();
-
-    const temperature = Number(d.field1);
-    const humidity = Number(d.field2);
-    const alarm = Number(d.field3) === 1;
-
-    const sensor = Number.isFinite(temperature) &&
-                   Number.isFinite(humidity);
-
-    $('t').textContent = sensor ? temperature.toFixed(1) : '--';
-    $('h').textContent = sensor ? humidity.toFixed(0) : '--';
-
-    const b = $('banner');
-
-    if(!sensor){
-      b.className = 'banner bad';
-      b.textContent = '⚠️ لا توجد قراءات متاحة';
-    }else{
-      b.className = 'banner ' + (alarm ? 'bad' : 'ok');
-      b.textContent = alarm
-        ? '⚠️ الإنذار فعّال'
-        : '✅ القراءات متاحة';
+    const d=await (await fetch('/data')).json();
+    $('t').textContent=d.sensor?d.t.toFixed(1):'--';
+    $('h').textContent=d.sensor?d.h.toFixed(0):'--';
+    const b=$('banner');
+    b.className='banner '+(d.st==0?'ok':'bad');
+    b.textContent=(d.st==0?'✅ ':'⚠️ ')+ST[d.st]+(d.st!=0?(d.alarm?' — الإنذار فعّال':' — قيد التحقق'):'');
+    $('r1').textContent=d.r1?'يعمل':'متوقف';
+    $('r2').textContent=d.r2?'يعمل':'متوقف';
+    $('range').textContent=d.tmin+' – '+d.tmax+' °م | '+d.hmin+' – '+d.hmax+' %';
+    $('up').textContent=age(d.up);
+    muted=d.muted;
+    $('mute').style.display=d.alarm?'inline-block':'none';
+    $('mute').textContent=muted?'إعادة تفعيل الإنذار':'كتم الإنذار';
+    if(!inited){$('tmin').value=d.tmin;$('tmax').value=d.tmax;$('hmin').value=d.hmin;$('hmax').value=d.hmax;inited=true;}
+    const ul=$('ev');
+    if(d.ev.length){
+      ul.innerHTML=d.ev.map(e=>{
+        let txt=e.c==0?'عادت القراءات إلى المجال الآمن':ST[e.c]+' ('+e.v.toFixed(1)+((e.c==1||e.c==2)?' °م':' %')+')';
+        return '<li>'+(e.c==0?'✅ ':'⚠️ ')+txt+' <span style="color:var(--mut)">— منذ '+age(e.a)+'</span></li>';
+      }).join('');
     }
-
-    // هذه البيانات لا يرسلها ThingSpeak حاليًا
-    $('r1').textContent = '--';
-    $('r2').textContent = '--';
-    $('range').textContent = 'غير متاح عبر السحابة';
-    $('up').textContent = d.created_at
-      ? new Date(d.created_at).toLocaleString()
-      : '--';
-
-    $('mute').style.display = 'none';
-
   }catch(e){
-    $('banner').className = 'banner bad';
-    $('banner').textContent = 'انقطع الاتصال بالسحابة';
+    $('banner').className='banner bad';
+    $('banner').textContent='انقطع الاتصال بالجهاز';
   }
 }
+
 async function loadHist(){
   try{
-    const response = await fetch(
-      'https://api.thingspeak.com/channels/3615787/feeds.json?results=120',
-      { cache: 'no-store' }
-    );
-
-    if(!response.ok) throw new Error('History unavailable');
-
-    const d = await response.json();
-
-    const feeds = d.feeds || [];
-
-    const validFeeds = feeds.filter(e =>
-      e.field1 !== null &&
-      e.field2 !== null &&
-      Number.isFinite(Number(e.field1)) &&
-      Number.isFinite(Number(e.field2))
-    );
-
-    const temperatures = validFeeds.map(e => Number(e.field1));
-    const humidities = validFeeds.map(e => Number(e.field2));
-
-    drawChart(temperatures, humidities);
-
-    $('span').textContent =
-      '— آخر ' + Math.round(validFeeds.length * 20 / 60) + ' دقيقة';
-
-  }catch(e){
-    console.error('History error:', e);
-  }
+    const d=await (await fetch('/history')).json();
+    drawChart(d.t,d.h);
+    $('span').textContent='— آخر '+Math.round(d.t.length*30/60)+' دقيقة';
+  }catch(e){}
 }
+
 function drawChart(T,H){
   const c=$('chart'),dpr=window.devicePixelRatio||1;
   const w=c.clientWidth,h=c.clientHeight;
@@ -268,7 +207,7 @@ function drawChart(T,H){
   x.clearRect(0,0,w,h);
   const col=getComputedStyle(document.body).color;
   const pad=30,top=10,pw=w-pad*2,ph=h-top-20;
-  x.font='11px sans-serif';
+  x.font='11px sans-serif';x.direction='ltr';x.textAlign='left';
   for(let i=0;i<=4;i++){
     const y=top+ph*i/4;
     x.strokeStyle='rgba(128,128,128,.25)';x.lineWidth=1;
@@ -581,6 +520,11 @@ void sendThingSpeak() {
                "&field1=" + String(temperature, 1) +
                "&field2=" + String(humidity, 0) +
                "&field3=" + String(alarmActive ? 1 : 0);
+  // حالة النظام تُرسل كنص في حقل status ليعرضها الموقع: الحدود، الريليهات، رمز الحالة، مدة التشغيل
+  url += "&status=" + String(limits.tmin, 1) + "," + String(limits.tmax, 1) + "," +
+         String(limits.hmin, 0) + "," + String(limits.hmax, 0) + "," +
+         String(coolingOn ? 1 : 0) + "," + String((alarmActive && !muted) ? 1 : 0) + "," +
+         String(currentStatus) + "," + String(millis() / 1000);
 
   HTTPClient http;
   http.setConnectTimeout(3000);
@@ -599,6 +543,80 @@ void sendThingSpeak() {
   }
 }
 
+// ====== أوامر التحكم عن بعد ======
+// قيمة حقل من نص JSON بسيط (ترجع "" إذا كانت null أو غير موجودة)
+String jsonValue(const String& body, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = body.indexOf(k);
+  if (i < 0) return "";
+  i += k.length();
+  if (body[i] == '"') {
+    int j = body.indexOf('"', i + 1);
+    return j < 0 ? "" : body.substring(i + 1, j);
+  }
+  int j = i;
+  while (j < (int)body.length() && body[j] != ',' && body[j] != '}') j++;
+  String v = body.substring(i, j);
+  v.trim();
+  return v == "null" ? "" : v;
+}
+
+// قراءة آخر أمر من قناة التحكم وتنفيذه
+// field1..4 = الحدود (أدنى حرارة، أعلى حرارة، أدنى رطوبة، أعلى رطوبة)
+// field5 = كتم الإنذار (1) أو إعادة تفعيله (0) ، field6 = رمز PIN
+void checkRemoteCommands() {
+  if (WiFi.status() != WL_CONNECTED) return;
+
+  String url = "http://api.thingspeak.com/channels/" + String(CONTROL_CHANNEL_ID) +
+               "/feeds/last.json?api_key=" + String(CONTROL_READ_KEY);
+  HTTPClient http;
+  http.setConnectTimeout(3000);
+  http.setTimeout(3000);
+  if (!http.begin(url)) return;
+  int code = http.GET();
+  String body = (code == 200) ? http.getString() : "";
+  http.end();
+  if (body.length() == 0) return;
+
+  unsigned long id = (unsigned long)jsonValue(body, "entry_id").toInt();
+  if (id == 0 || id <= lastCtrlId) return;     // لا يوجد أمر جديد
+
+  lastCtrlId = id;
+  prefs.begin("storage", false);
+  prefs.putULong("ctrlid", lastCtrlId);
+  prefs.end();
+
+  if (jsonValue(body, "field6") != String(CONTROL_PIN)) {
+    Serial.println("أمر عن بعد مرفوض: رمز PIN غير صحيح");
+    return;
+  }
+
+  String f1 = jsonValue(body, "field1"), f2 = jsonValue(body, "field2");
+  String f3 = jsonValue(body, "field3"), f4 = jsonValue(body, "field4");
+  String f5 = jsonValue(body, "field5");
+
+  if (f1.length() && f2.length() && f3.length() && f4.length()) {
+    float a = f1.toFloat(), b = f2.toFloat(), c = f3.toFloat(), d = f4.toFloat();
+    if (a < b && c < d && a >= -40 && b <= 80 && c >= 0 && d <= 100) {
+      limits = { a, b, c, d };
+      saveLimits();
+      Serial.println("تم تحديث الحدود الآمنة عن بعد.");
+    } else {
+      Serial.println("أمر عن بعد مرفوض: حدود غير صالحة");
+    }
+  }
+
+  if (f5.length()) {
+    if (f5 == "1") {
+      if (alarmActive) { muted = true; Serial.println("تم كتم الإنذار عن بعد."); }
+    } else {
+      muted = false;
+      Serial.println("تمت إعادة تفعيل الإنذار عن بعد.");
+    }
+    updateOutputs();
+  }
+}
+
 // ====== setup / loop ======
 void setup() {
   Serial.begin(115200);
@@ -610,6 +628,9 @@ void setup() {
   applyRelay(RELAY2_PIN, false);
 
   loadLimits();
+  prefs.begin("storage", true);
+  lastCtrlId = prefs.getULong("ctrlid", 0);
+  prefs.end();
   dht.begin();
 
   connectWiFi();
@@ -653,6 +674,7 @@ void loop() {
   if (now - lastThingSpeak >= THINGSPEAK_INTERVAL_MS) {
     lastThingSpeak = now;
     sendThingSpeak();
+    checkRemoteCommands();
   }
 
   // طباعة العنوان عند (إعادة) الاتصال
